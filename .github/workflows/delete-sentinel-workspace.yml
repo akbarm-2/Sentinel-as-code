@@ -23,6 +23,17 @@ on:
         required: true
         type: string
 
+      authorize_deletion:
+        description: Explicitly authorize the destructive operation
+        required: true
+        type: boolean
+        default: false
+
+      deletion_confirmation:
+        description: Type DELETE-SENTINEL-WORKSPACE to confirm intent
+        required: true
+        type: string
+
 permissions:
   contents: read
 
@@ -75,6 +86,31 @@ jobs:
       id-token: write
 
     steps:
+      - name: Enforce explicit deletion authorization
+        shell: bash
+        env:
+          AUTHORIZE_DELETION: ${{ inputs.authorize_deletion }}
+          DELETION_CONFIRMATION: ${{ inputs.deletion_confirmation }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$AUTHORIZE_DELETION" != "true" ]]; then
+            echo "::error::Deletion authorization was not provided."
+            echo "[BLOCKED] Destructive operation is not authorized."
+            exit 1
+          fi
+
+          echo "[PASS] Explicit deletion authorization confirmed."
+          echo "[INFO] This workflow remains preflight-only. No deletion command is configured."
+
+          if [[ "$DELETION_CONFIRMATION" != "DELETE-SENTINEL-WORKSPACE" ]]; then
+            echo "::error::Deletion confirmation phrase does not match."
+            echo "[BLOCKED] Destructive operation is not authorized."
+            exit 1
+          fi
+
+          echo "[PASS] Explicit deletion confirmation phrase validated."
+
       - name: Validate target inputs
         shell: bash
         env:
@@ -131,6 +167,7 @@ jobs:
             --output table
 
       - name: Verify Resource Group and workspace
+        id: verify-target
         shell: bash
         env:
           RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
@@ -170,6 +207,38 @@ jobs:
           echo "[PASS] Workspace exists and its resource ID matches."
           echo "[INFO] Verified workspace resource ID:"
           echo "$WORKSPACE_ID"
+          echo "workspace_id=$WORKSPACE_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Record preflight audit details
+        shell: bash
+        env:
+          OPERATOR: ${{ github.actor }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REPOSITORY: ${{ github.repository }}
+          AZURE_ACCOUNT: ${{ inputs.azure_account }}
+          TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
+          WORKSPACE_NAME: ${{ inputs.workspace_name }}
+          WORKSPACE_ID: ${{ steps.verify-target.outputs.workspace_id }}
+        run: |
+          set -euo pipefail
+
+          echo "========== SENTINEL WORKSPACE PREFLIGHT AUDIT =========="
+          echo "Outcome: SUCCESS"
+          echo "Operator: $OPERATOR"
+          echo "Repository: $REPOSITORY"
+          echo "Workflow Run ID: $RUN_ID"
+          echo "Run Attempt: $RUN_ATTEMPT"
+          echo "Azure Account: $AZURE_ACCOUNT"
+          echo "Tenant ID: $TENANT_ID"
+          echo "Subscription ID: $SUBSCRIPTION_ID"
+          echo "Resource Group: $RESOURCE_GROUP_NAME"
+          echo "Workspace Name: $WORKSPACE_NAME"
+          echo "Workspace Resource ID: $WORKSPACE_ID"
+          echo "Deletion Executed: NO"
+          echo "========================================================"
 
       - name: Preflight result
         shell: bash
