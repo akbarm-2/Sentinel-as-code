@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       azure_account:
-        description: Enter the approved Azure account
+        description: Enter the approved Azure account ID
         required: true
         type: string
 
@@ -27,38 +27,62 @@ permissions:
   contents: read
 
 jobs:
+
+  validate-account:
+    name: Validate Azure Account Registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    outputs:
+      github_environment: ${{ steps.resolve.outputs.github_environment }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install YAML dependency
+        run: python -m pip install --disable-pip-version-check PyYAML==6.0.2
+
+      - name: Validate registry and resolve account
+        id: resolve
+        shell: bash
+        env:
+          AZURE_ACCOUNT: ${{ inputs.azure_account }}
+        run: |
+          set -euo pipefail
+
+          python scripts/validate-azure-accounts.py \
+            --account "$AZURE_ACCOUNT"
+
+          echo "[PASS] Azure account resolved successfully."
+
   preflight:
     name: Validate Azure Target - No Deletion
+    needs: validate-account
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     environment:
-      name: dev-${{ inputs.azure_account }}
+      name: ${{ needs.validate-account.outputs.github_environment }}
 
     permissions:
       contents: read
       id-token: write
 
     steps:
-      - name: Validate inputs
+      - name: Validate target inputs
         shell: bash
         env:
-          AZURE_ACCOUNT: ${{ inputs.azure_account }}
           RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
           WORKSPACE_NAME: ${{ inputs.workspace_name }}
           CONFIRM_WORKSPACE_NAME: ${{ inputs.confirm_workspace_name }}
         run: |
           set -euo pipefail
-
-          case "$AZURE_ACCOUNT" in
-            account-a|account-b|account-c|account-d)
-              echo "[PASS] Approved Azure account: $AZURE_ACCOUNT"
-              ;;
-            *)
-              echo "::error::Unapproved Azure account."
-              exit 1
-              ;;
-          esac
 
           if [[ -z "$RESOURCE_GROUP_NAME" || -z "$WORKSPACE_NAME" ]]; then
             echo "::error::Resource Group and workspace names are mandatory."
@@ -70,7 +94,7 @@ jobs:
             exit 1
           fi
 
-          echo "[PASS] Input validation successful."
+          echo "[PASS] Target input validation successful."
 
       - name: Azure Login using OIDC
         uses: azure/login@v2
