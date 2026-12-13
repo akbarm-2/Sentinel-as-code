@@ -1,0 +1,154 @@
+name: Delete Sentinel Workspace
+
+on:
+  workflow_dispatch:
+    inputs:
+      azure_account:
+        description: Enter the approved Azure account
+        required: true
+        type: string
+
+      resource_group_name:
+        description: Exact Resource Group containing the workspace
+        required: true
+        type: string
+
+      workspace_name:
+        description: Exact Log Analytics workspace name
+        required: true
+        type: string
+
+      confirm_workspace_name:
+        description: Re-enter the exact workspace name
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Validate Azure Target - No Deletion
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    environment:
+      name: ${{ inputs.azure_account }}
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Validate inputs
+        shell: bash
+        env:
+          AZURE_ACCOUNT: ${{ inputs.azure_account }}
+          RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
+          WORKSPACE_NAME: ${{ inputs.workspace_name }}
+          CONFIRM_WORKSPACE_NAME: ${{ inputs.confirm_workspace_name }}
+        run: |
+          set -euo pipefail
+
+          case "$AZURE_ACCOUNT" in
+            account-a|account-b|account-c|account-d)
+              echo "[PASS] Approved Azure account: $AZURE_ACCOUNT"
+              ;;
+            *)
+              echo "::error::Unapproved Azure account."
+              exit 1
+              ;;
+          esac
+
+          if [[ -z "$RESOURCE_GROUP_NAME" || -z "$WORKSPACE_NAME" ]]; then
+            echo "::error::Resource Group and workspace names are mandatory."
+            exit 1
+          fi
+
+          if [[ "$WORKSPACE_NAME" != "$CONFIRM_WORKSPACE_NAME" ]]; then
+            echo "::error::Workspace name confirmation does not match."
+            exit 1
+          fi
+
+          echo "[PASS] Input validation successful."
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify Azure identity
+        shell: bash
+        env:
+          EXPECTED_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          EXPECTED_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+
+          ACTUAL_TENANT_ID=$(az account show --query tenantId -o tsv)
+          ACTUAL_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+
+          if [[ "${ACTUAL_TENANT_ID,,}" != "${EXPECTED_TENANT_ID,,}" ]]; then
+            echo "::error::Azure tenant mismatch."
+            exit 1
+          fi
+
+          if [[ "${ACTUAL_SUBSCRIPTION_ID,,}" != "${EXPECTED_SUBSCRIPTION_ID,,}" ]]; then
+            echo "::error::Azure subscription mismatch."
+            exit 1
+          fi
+
+          echo "[PASS] Azure tenant and subscription verified."
+
+          az account show \
+            --query "{Subscription:name, SubscriptionId:id, TenantId:tenantId}" \
+            --output table
+
+      - name: Verify Resource Group and workspace
+        shell: bash
+        env:
+          RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
+          WORKSPACE_NAME: ${{ inputs.workspace_name }}
+          EXPECTED_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+
+          echo "[INFO] Verifying Resource Group..."
+
+          az group show \
+            --name "$RESOURCE_GROUP_NAME" \
+            --output none
+
+          echo "[PASS] Resource Group exists."
+
+          echo "[INFO] Verifying Log Analytics workspace..."
+
+          WORKSPACE_ID=$(az monitor log-analytics workspace show \
+            --resource-group "$RESOURCE_GROUP_NAME" \
+            --workspace-name "$WORKSPACE_NAME" \
+            --query id \
+            --output tsv)
+
+          if [[ -z "$WORKSPACE_ID" ]]; then
+            echo "::error::Workspace resource ID could not be retrieved."
+            exit 1
+          fi
+
+          EXPECTED_WORKSPACE_ID="/subscriptions/${EXPECTED_SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}/providers/Microsoft.OperationalInsights/workspaces/${WORKSPACE_NAME}"
+
+          if [[ "${WORKSPACE_ID,,}" != "${EXPECTED_WORKSPACE_ID,,}" ]]; then
+            echo "::error::Workspace resource ID does not match the requested target."
+            exit 1
+          fi
+
+          echo "[PASS] Workspace exists and its resource ID matches."
+          echo "[INFO] Verified workspace resource ID:"
+          echo "$WORKSPACE_ID"
+
+      - name: Preflight result
+        shell: bash
+        run: |
+          echo "[PASS] Preflight completed successfully."
+          echo "[INFO] No Azure resources were deleted or modified."
