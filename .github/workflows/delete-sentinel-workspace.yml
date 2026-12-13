@@ -33,7 +33,7 @@ jobs:
     timeout-minutes: 15
 
     environment:
-      name: dev-${{ inputs.azure_account }}
+      name: ${{ inputs.azure_account }}
 
     permissions:
       contents: read
