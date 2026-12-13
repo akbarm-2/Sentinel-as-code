@@ -1,0 +1,68 @@
+
+# Approved Azure account registry
+# GitHub Environment names follow the dev-<account-id> convention.
+
+accounts:
+  - account_id: account-a
+    github_environment: dev-account-a
+    enabled: true
+
+  - account_id: account-b
+    github_environment: dev-account-b
+    enabled: true
+
+  - account_id: account-c
+    github_environment: dev-account-c
+    enabled: true
+
+  - account_id: account-d
+    github_environment: dev-account-d
+    enabled: true
+
+  - account_id: account-1
+    github_environment: dev-account-1
+    enabled: true
+
+  - account_id: account-2
+    github_environment: dev-account-2
+    enabled: true
+
+  - account_id: account-3
+    github_environment: dev-account-3
+    enabled: true
+
+  - account_id: account-4
+    github_environment: dev-account-4
+    enabled: true
+
+  - account_id: account-5
+    github_environment: dev-account-5
+    enabled: true
+
+  - account_id: account-6
+    github_environment: dev-account-6
+    enabled: true
+
+  - account_id: account-7
+    github_environment: dev-account-7
+    enabled: true
+
+  - account_id: account-8
+    github_environment: dev-account-8
+    enabled: true
+
+  - account_id: account-9
+    github_environment: dev-account-9
+    enabled: true
+
+  - account_id: account-10
+    github_environment: dev-account-10
+    enabled: true
+
+  - account_id: account-11
+    github_environment: dev-account-11
+    enabled: true
+
+  - account_id: account-12
+    github_environment: dev-account-12
+    enabled: true
