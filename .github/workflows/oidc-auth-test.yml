@@ -8,6 +8,10 @@ on:
         required: true
         type: choice
         options:
+          - account-a
+          - account-b
+          - account-c
+          - account-d
           - account-1
           - account-2
           - account-3
