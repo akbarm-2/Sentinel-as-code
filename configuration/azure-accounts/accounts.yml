@@ -66,3 +66,7 @@ accounts:
   - account_id: account-12
     github_environment: dev-account-12
     enabled: true
+
+  - account_id: account-12
+    github_environment: dev-account-12
+    enabled: true
