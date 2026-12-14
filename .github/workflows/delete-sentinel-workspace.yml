@@ -78,6 +78,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    outputs:
+      workspace_id: ${{ steps.verify-target.outputs.workspace_id }}
+
     environment:
       name: ${{ needs.validate-account.outputs.github_environment }}
 
@@ -86,31 +89,6 @@ jobs:
       id-token: write
 
     steps:
-      - name: Enforce explicit deletion authorization
-        shell: bash
-        env:
-          AUTHORIZE_DELETION: ${{ inputs.authorize_deletion }}
-          DELETION_CONFIRMATION: ${{ inputs.deletion_confirmation }}
-        run: |
-          set -euo pipefail
-
-          if [[ "$AUTHORIZE_DELETION" != "true" ]]; then
-            echo "::error::Deletion authorization was not provided."
-            echo "[BLOCKED] Destructive operation is not authorized."
-            exit 1
-          fi
-
-          echo "[PASS] Explicit deletion authorization confirmed."
-          echo "[INFO] This workflow remains preflight-only. No deletion command is configured."
-
-          if [[ "$DELETION_CONFIRMATION" != "DELETE-SENTINEL-WORKSPACE" ]]; then
-            echo "::error::Deletion confirmation phrase does not match."
-            echo "[BLOCKED] Destructive operation is not authorized."
-            exit 1
-          fi
-
-          echo "[PASS] Explicit deletion confirmation phrase validated."
-
       - name: Validate target inputs
         shell: bash
         env:
@@ -159,6 +137,8 @@ jobs:
             echo "::error::Azure subscription mismatch."
             exit 1
           fi
+
+          echo "[PASS] Azure identity verified."
 
           echo "[PASS] Azure tenant and subscription verified."
 
@@ -245,3 +225,237 @@ jobs:
         run: |
           echo "[PASS] Preflight completed successfully."
           echo "[INFO] No Azure resources were deleted or modified."
+
+  delete-workspace:
+    name: Protected Workspace Deletion - Soft Delete
+    needs:
+      - validate-account
+      - preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    environment:
+      name: ${{ needs.validate-account.outputs.github_environment }}
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Enforce explicit deletion authorization
+        shell: bash
+        env:
+          AUTHORIZE_DELETION: ${{ inputs.authorize_deletion }}
+          DELETION_CONFIRMATION: ${{ inputs.deletion_confirmation }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$AUTHORIZE_DELETION" != "true" ]]; then
+            echo "::error::Deletion authorization was not provided."
+            exit 1
+          fi
+
+          if [[ "$DELETION_CONFIRMATION" != "DELETE-SENTINEL-WORKSPACE" ]]; then
+            echo "::error::Deletion confirmation phrase does not match."
+            exit 1
+          fi
+
+          echo "[PASS] Explicit deletion authorization confirmed."
+
+      - name: Validate deletion target inputs
+        shell: bash
+        env:
+          RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
+          WORKSPACE_NAME: ${{ inputs.workspace_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$RESOURCE_GROUP_NAME" || -z "$WORKSPACE_NAME" ]]; then
+            echo "::error::Resource Group and workspace names are required."
+            exit 1
+          fi
+
+          echo "[PASS] Deletion target inputs are present."
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify Azure identity and workspace again
+        shell: bash
+        env:
+          EXPECTED_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          EXPECTED_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
+          WORKSPACE_NAME: ${{ inputs.workspace_name }}
+          PREFLIGHT_WORKSPACE_ID: ${{ needs.preflight.outputs.workspace_id }}
+        run: |
+          set -euo pipefail
+
+          ACTUAL_TENANT_ID=$(az account show --query tenantId -o tsv)
+          ACTUAL_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+
+          if [[ "${ACTUAL_TENANT_ID,,}" != "${EXPECTED_TENANT_ID,,}" ]]; then
+            echo "::error::Azure tenant mismatch."
+            exit 1
+          fi
+
+          if [[ "${ACTUAL_SUBSCRIPTION_ID,,}" != "${EXPECTED_SUBSCRIPTION_ID,,}" ]]; then
+            echo "::error::Azure subscription mismatch."
+            exit 1
+          fi
+
+          echo "[INFO] Rechecking Resource Group..."
+
+          az group show \
+            --name "$RESOURCE_GROUP_NAME" \
+            --output none
+
+          echo "[PASS] Resource Group exists."
+
+          if [[ -z "$PREFLIGHT_WORKSPACE_ID" ]]; then
+            echo "::error::Preflight workspace ID is missing."
+            exit 1
+          fi
+
+          CURRENT_WORKSPACE_ID=$(az monitor log-analytics workspace show \
+            --resource-group "$RESOURCE_GROUP_NAME" \
+            --workspace-name "$WORKSPACE_NAME" \
+            --query id \
+            --output tsv)
+
+          if [[ -z "$CURRENT_WORKSPACE_ID" ]]; then
+            echo "::error::Workspace could not be found."
+            exit 1
+          fi
+
+          if [[ "${CURRENT_WORKSPACE_ID,,}" != "${PREFLIGHT_WORKSPACE_ID,,}" ]]; then
+            echo "::error::Workspace ID differs from the preflight result."
+            exit 1
+          fi
+
+          EXPECTED_WORKSPACE_ID="/subscriptions/${EXPECTED_SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}/providers/Microsoft.OperationalInsights/workspaces/${WORKSPACE_NAME}"
+
+          if [[ "${CURRENT_WORKSPACE_ID,,}" != "${EXPECTED_WORKSPACE_ID,,}" ]]; then
+            echo "::error::Workspace resource ID does not match the expected target."
+            exit 1
+          fi
+
+          echo "[PASS] Azure identity verified."
+          echo "[PASS] Workspace resource type and target verified."
+          echo "[PASS] Workspace matches the preflight resource ID."
+
+
+      - name: Record deletion intent
+        shell: bash
+        env:
+          OPERATOR: ${{ github.actor }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          AZURE_ACCOUNT: ${{ inputs.azure_account }}
+          RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
+          WORKSPACE_NAME: ${{ inputs.workspace_name }}
+          PREFLIGHT_WORKSPACE_ID: ${{ needs.preflight.outputs.workspace_id }}
+        run: |
+          set -euo pipefail
+
+          echo "========== SENTINEL WORKSPACE DELETION AUDIT =========="
+          echo "Outcome: DELETION REQUEST STARTING"
+          echo "Operator: $OPERATOR"
+          echo "Workflow Run ID: $RUN_ID"
+          echo "Run Attempt: $RUN_ATTEMPT"
+          echo "Azure Account: $AZURE_ACCOUNT"
+          echo "Resource Group: $RESOURCE_GROUP_NAME"
+          echo "Workspace: $WORKSPACE_NAME"
+          echo "Workspace Resource ID: $PREFLIGHT_WORKSPACE_ID"
+          echo "Deletion Mode: SOFT DELETE"
+          echo "======================================================="
+
+
+      - name: Delete Log Analytics workspace - Soft Delete
+        shell: bash
+        env:
+          EXPECTED_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          EXPECTED_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          PREFLIGHT_WORKSPACE_ID: ${{ needs.preflight.outputs.workspace_id }}
+          RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
+          WORKSPACE_NAME: ${{ inputs.workspace_name }}
+        run: |
+          set -euo pipefail
+
+          ACTUAL_TENANT_ID=$(az account show --query tenantId -o tsv)
+          ACTUAL_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+
+          if [[ "${ACTUAL_TENANT_ID,,}" != "${EXPECTED_TENANT_ID,,}" ||
+                "${ACTUAL_SUBSCRIPTION_ID,,}" != "${EXPECTED_SUBSCRIPTION_ID,,}" ]]; then
+            echo "::error::Final Azure tenant or subscription verification failed."
+            exit 1
+          fi
+
+          echo "[PASS] Final Azure identity verified."
+
+          echo "[INFO] Performing final workspace identity check."
+
+          CURRENT_WORKSPACE_ID=$(az monitor log-analytics workspace show \
+            --resource-group "$RESOURCE_GROUP_NAME" \
+            --workspace-name "$WORKSPACE_NAME" \
+            --query id \
+            --output tsv)
+
+          EXPECTED_WORKSPACE_ID="/subscriptions/${EXPECTED_SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}/providers/Microsoft.OperationalInsights/workspaces/${WORKSPACE_NAME}"
+
+          if [[ -z "$CURRENT_WORKSPACE_ID" ||
+                -z "$PREFLIGHT_WORKSPACE_ID" ||
+                "${CURRENT_WORKSPACE_ID,,}" != "${PREFLIGHT_WORKSPACE_ID,,}" ||
+                "${CURRENT_WORKSPACE_ID,,}" != "${EXPECTED_WORKSPACE_ID,,}" ]]; then
+            echo "::error::Final workspace identity verification failed."
+            exit 1
+          fi
+
+          echo "[PASS] Final workspace identity verified."
+          echo "[INFO] Requesting Azure soft deletion."
+
+          az monitor log-analytics workspace delete \
+            --resource-group "$RESOURCE_GROUP_NAME" \
+            --workspace-name "$WORKSPACE_NAME" \
+            --yes
+
+          echo "[PASS] Azure workspace deletion command completed."
+
+
+      - name: Verify workspace removal and record result
+        shell: bash
+        env:
+          OPERATOR: ${{ github.actor }}
+          RUN_ID: ${{ github.run_id }}
+          RESOURCE_GROUP_NAME: ${{ inputs.resource_group_name }}
+          WORKSPACE_NAME: ${{ inputs.workspace_name }}
+        run: |
+          set -euo pipefail
+
+          echo "[INFO] Verifying workspace removal..."
+
+          WORKSPACE_NAMES=$(az monitor log-analytics workspace list \
+            --resource-group "$RESOURCE_GROUP_NAME" \
+            --query "[].name" \
+            --output tsv)
+
+          if grep -Fxq -- "$WORKSPACE_NAME" <<< "$WORKSPACE_NAMES"; then
+            echo "::error::Workspace is still visible after deletion."
+            echo "[FAIL] Workspace removal could not be verified."
+            exit 1
+          fi
+
+          echo "[PASS] Workspace is no longer listed as an active workspace."
+          echo "========== SENTINEL WORKSPACE DELETION AUDIT =========="
+          echo "Outcome: SOFT DELETION VERIFIED"
+          echo "Operator: $OPERATOR"
+          echo "Workflow Run ID: $RUN_ID"
+          echo "Resource Group: $RESOURCE_GROUP_NAME"
+          echo "Workspace: $WORKSPACE_NAME"
+          echo "Deletion Mode: SOFT DELETE"
+          echo "Permanent Deletion: NO"
+          echo "======================================================="
